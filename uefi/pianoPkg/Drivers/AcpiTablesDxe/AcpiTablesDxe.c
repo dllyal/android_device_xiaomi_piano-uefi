@@ -169,10 +169,6 @@ AcpiTablesDxeEntryPoint (
   UINTN                        Installed;
   CHAR8                        *Report;
   UINTN                        Offset;
-  CHAR8                        *Result;
-  UINTN                        ResultLen;
-  CHAR8                        *Line;
-  UINTN                        LineLen;
 
   Report = AllocateZeroPool (4096);
   if (Report == NULL) {
