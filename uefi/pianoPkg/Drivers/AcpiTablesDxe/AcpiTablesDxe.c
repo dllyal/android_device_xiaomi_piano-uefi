@@ -6,8 +6,8 @@
   driver and handed straight to the ACPI table protocol, so no ACPI table
   storage volume or AcpiPlatformDxe is needed.
 
-  A short report is left on the ESP (\acpi_diag.txt) at ReadyToBoot, once the
-  ESP filesystem exists, so the install can be checked without a debug build.
+  A short report is left on the ESP (\acpi_diag.txt) once a filesystem
+  exists, so the install can be checked without a debug build.
 
   Based on the AcpiTablesDxe driver from Stvev25/giulia-uefi-acpi.
 
@@ -19,7 +19,6 @@
 #include <Uefi.h>
 
 #include <Guid/Acpi.h>
-#include <Guid/EventGroup.h>
 #include <IndustryStandard/Acpi.h>
 
 #include <Library/BaseLib.h>
@@ -96,7 +95,7 @@ FixTableChecksum (
   Write a report to the ESP (the FAT volume that holds \EFI\visor\boot.conf).
 **/
 STATIC
-VOID
+BOOLEAN
 WriteDiagFile (
   IN CHAR8  *Text,
   IN UINTN  TextLen
@@ -111,6 +110,9 @@ WriteDiagFile (
   EFI_FILE_PROTOCOL                *Probe;
   EFI_FILE_PROTOCOL                *File;
   UINTN                            Len;
+  BOOLEAN                          Written;
+
+  Written = FALSE;
 
   Status = gBS->LocateHandleBuffer (
                   ByProtocol,
@@ -120,7 +122,7 @@ WriteDiagFile (
                   &Handles
                   );
   if (EFI_ERROR (Status)) {
-    return;
+    return FALSE;
   }
 
   for (Index = 0; Index < HandleCount; Index++) {
@@ -152,13 +154,17 @@ WriteDiagFile (
       Len = TextLen;
       File->Write (File, &Len, Text);
       File->Close (File);
+      Written = TRUE;
     }
 
     Root->Close (Root);
-    break;
+    if (Written) {
+      break;
+    }
   }
 
   FreePool (Handles);
+  return Written;
 }
 
 /**
@@ -242,22 +248,21 @@ AppendConfigTableDump (
 }
 
 STATIC
-VOID
-EFIAPI
-OnReadyToBoot (
-  IN EFI_EVENT  Event,
-  IN VOID       *Context
+BOOLEAN
+BuildAndWriteReport (
+  VOID
   )
 {
   CHAR8  *Report;
   UINTN  Offset;
+  BOOLEAN Written;
 
   Report = AllocateZeroPool (4096);
   if (Report == NULL) {
-    return;
+    return FALSE;
   }
 
-  Offset = AsciiSPrint (Report, 4096, "AcpiTablesDxe piano report (ReadyToBoot)\r\n");
+  Offset = AsciiSPrint (Report, 4096, "AcpiTablesDxe piano report\r\n");
   if (mInstallReportLen > 0) {
     Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "%a", mInstallReport);
   } else {
@@ -266,9 +271,25 @@ OnReadyToBoot (
 
   AppendConfigTableDump (Report, 4096, &Offset);
 
-  WriteDiagFile (Report, Offset);
-  DEBUG ((DEBUG_INFO, "AcpiTablesDxe: ReadyToBoot diag written (%u bytes)\n", Offset));
+  Written = WriteDiagFile (Report, Offset);
+  DEBUG ((DEBUG_INFO, "AcpiTablesDxe: diag report %a (%u bytes)\n", Written ? "written" : "not written", Offset));
   FreePool (Report);
+  return Written;
+}
+
+//
+// ReadyToBoot is not signalled on this platform (the boot manager library
+// does not send it), so the report is left as soon as a filesystem shows up.
+//
+STATIC VOID EFIAPI
+OnFilesystemReady (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  if (BuildAndWriteReport ()) {
+    gBS->CloseEvent (Event);
+  }
 }
 
 EFI_STATUS
@@ -281,7 +302,7 @@ AcpiTablesDxeEntryPoint (
   EFI_STATUS                   Status;
   EFI_ACPI_TABLE_PROTOCOL      *AcpiTable;
   EFI_ACPI_DESCRIPTION_HEADER  *Header;
-  EFI_EVENT                    ReadyEvent;
+  BOOLEAN                      Written;
   UINTN                        Handle;
   UINTN                        Index;
   UINTN                        Installed;
@@ -350,20 +371,31 @@ AcpiTablesDxeEntryPoint (
   DEBUG ((DEBUG_INFO, "AcpiTablesDxe: %a", mInstallReport));
 
   //
-  // Early in DXE the ESP filesystem does not exist yet; leave the report
-  // when the boot manager is about to start anything.
+  // Early in DXE the ESP filesystem does not exist yet.  The boot manager
+  // does not signal ReadyToBoot, so wait for any filesystem and leave the
+  // report then.
   //
-  ReadyEvent = NULL;
-  Status     = gBS->CreateEventEx (
-                      EVT_NOTIFY_SIGNAL,
-                      TPL_CALLBACK,
-                      OnReadyToBoot,
-                      NULL,
-                      &gEfiEventReadyToBootGuid,
-                      &ReadyEvent
-                      );
-  if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "AcpiTablesDxe: ReadyToBoot event failed (%r)\n", Status));
+  Written = BuildAndWriteReport ();
+  if (!Written) {
+    EFI_EVENT  FsEvent;
+    VOID       *Registration;
+
+    FsEvent      = NULL;
+    Registration = NULL;
+    Status       = gBS->CreateEvent (
+                          EVT_NOTIFY_SIGNAL,
+                          TPL_CALLBACK,
+                          OnFilesystemReady,
+                          NULL,
+                          &FsEvent
+                          );
+    if (!EFI_ERROR (Status)) {
+      Status = gBS->RegisterProtocolNotify (&gEfiSimpleFileSystemProtocolGuid, FsEvent, &Registration);
+    }
+
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "AcpiTablesDxe: filesystem notify failed (%r)\n", Status));
+    }
   }
 
   return EFI_SUCCESS;

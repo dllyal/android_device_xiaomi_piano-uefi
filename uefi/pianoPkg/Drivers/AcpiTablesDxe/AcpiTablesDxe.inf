@@ -39,7 +39,6 @@
   gEfiSimpleFileSystemProtocolGuid              ## CONSUMES
 
 [Guids]
-  gEfiEventReadyToBootGuid
   gEfiAcpiTableGuid
   gEfiAcpi10TableGuid
 
