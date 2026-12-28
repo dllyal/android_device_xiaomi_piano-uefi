@@ -1,0 +1,40 @@
+## @file
+#  Install the SM8750 (piano) ACPI tables from data linked into the driver.
+#
+#  Based on drivers/AcpiTablesDxe/AcpiTablesDxe.inf from
+#  Stvev25/giulia-uefi-acpi.
+#
+#  Copyright (c) 2026, Project Silicium contributors.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = AcpiTablesDxe
+  FILE_GUID                      = 7A5C2B14-9E3D-4F61-8B2A-5D4C7E9F1A62
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = AcpiTablesDxeEntryPoint
+
+[Sources]
+  AcpiTablesDxe.c
+  AcpiTablesData.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiAcpiTableProtocolGuid                     ## CONSUMES
+
+[Depex]
+  gEfiAcpiTableProtocolGuid

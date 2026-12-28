@@ -131,9 +131,10 @@
 
 [Components]
   #
-  # ACPI Tables
+  # ACPI: the table protocol plus the SM8750 tables Windows boots with
   #
-  #piano/AcpiTables.inf
+  MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
+  pianoPkg/Drivers/AcpiTablesDxe/AcpiTablesDxe.inf
 
 [Components]
   #
