@@ -9,6 +9,13 @@ on:
       wallpaper_url:
         description: 'Wallpaper image link (empty = files in tools/esp/wallpapers)'
         required: false
+      target:
+        description: 'Build target'
+        type: choice
+        options:
+          - RELEASE
+          - DEBUG
+        default: RELEASE
   push:
     branches: [main]
     paths: ['uefi/**', 'selector/**', 'tools/**', '.github/workflows/build.yml']
@@ -28,10 +35,12 @@ jobs:
           docker build -q -f docker/Dockerfile -t piano-uefi-build .
 
       - name: Build UEFI
+        env:
+          TARGET: ${{ inputs.target || 'RELEASE' }}
         run: |
           # Git in the container refuses a checkout owned by another user.
-          docker run --rm -v "$PWD:/p" -w /p/deps/Mu-Silicium piano-uefi-build \
-            sh -c 'git config --global --add safe.directory "*" && python3 build_uefi.py -d piano -r RELEASE'
+          docker run --rm -e TARGET -v "$PWD:/p" -w /p/deps/Mu-Silicium piano-uefi-build \
+            sh -c 'git config --global --add safe.directory "*" && python3 build_uefi.py -d piano -r "$TARGET"'
           sudo chown -R "$(id -u):$(id -g)" deps
           make -C selector LLVM=/usr/bin LLD=/usr/bin
 

@@ -6,6 +6,9 @@
   driver and handed straight to the ACPI table protocol, so no ACPI table
   storage volume or AcpiPlatformDxe is needed.
 
+  A short report is left on the ESP (\acpi_diag.txt) so the install can be
+  checked without a debug build.
+
   Based on the AcpiTablesDxe driver from Stvev25/giulia-uefi-acpi.
 
   Copyright (c) 2026, Project Silicium contributors.
@@ -21,9 +24,11 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDriverEntryPoint.h>
 #include <Protocol/AcpiTable.h>
+#include <Protocol/SimpleFileSystem.h>
 
 extern UINT8  gAcpiDsdt[];
 extern UINT8  gAcpiFadt[];
@@ -82,6 +87,73 @@ FixTableChecksum (
   Bytes[OFFSET_OF (EFI_ACPI_DESCRIPTION_HEADER, Checksum)] = (UINT8)(0x100 - Sum);
 }
 
+/**
+  Write a report to the ESP (the FAT volume that holds \EFI\visor\boot.conf).
+**/
+STATIC
+VOID
+WriteDiagFile (
+  IN CHAR8   *Text,
+  IN UINTN   TextLen
+  )
+{
+  EFI_STATUS                       Status;
+  EFI_HANDLE                       *Handles;
+  UINTN                            HandleCount;
+  UINTN                            Index;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Sfs;
+  EFI_FILE_PROTOCOL                *Root;
+  EFI_FILE_PROTOCOL                *Probe;
+  EFI_FILE_PROTOCOL                *File;
+
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gEfiSimpleFileSystemProtocolGuid,
+                  NULL,
+                  &HandleCount,
+                  &Handles
+                  );
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  for (Index = 0; Index < HandleCount; Index++) {
+    Status = gBS->HandleProtocol (Handles[Index], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Sfs);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    if (EFI_ERROR (Sfs->OpenVolume (Sfs, &Root))) {
+      continue;
+    }
+
+    Status = Root->Open (Root, &Probe, L"\\EFI\\visor\\boot.conf", EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR (Status)) {
+      Root->Close (Root);
+      continue;
+    }
+
+    Probe->Close (Probe);
+
+    Status = Root->Open (
+                     Root,
+                     &File,
+                     L"\\acpi_diag.txt",
+                     EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                     0
+                     );
+    if (!EFI_ERROR (Status)) {
+      File->Write (File, &TextLen, Text);
+      File->Close (File);
+    }
+
+    Root->Close (Root);
+    break;
+  }
+
+  FreePool (Handles);
+}
+
 EFI_STATUS
 EFIAPI
 AcpiTablesDxeEntryPoint (
@@ -95,37 +167,67 @@ AcpiTablesDxeEntryPoint (
   UINTN                        Handle;
   UINTN                        Index;
   UINTN                        Installed;
+  CHAR8                        *Report;
+  UINTN                        Offset;
+  CHAR8                        *Result;
+  UINTN                        ResultLen;
+  CHAR8                        *Line;
+  UINTN                        LineLen;
+
+  Report = AllocateZeroPool (4096);
+  if (Report == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Offset = AsciiSPrint (Report, 4096, "AcpiTablesDxe piano report\r\n");
+  Installed = 0;
 
   Status = gBS->LocateProtocol (&gEfiAcpiTableProtocolGuid, NULL, (VOID **)&AcpiTable);
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "AcpiTablesDxe: no ACPI table protocol (%r)\n", Status));
-    return Status;
+    Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "no ACPI table protocol: %r\r\n", Status);
+  } else {
+    for (Index = 0; Index < ARRAY_SIZE (mTables); Index++) {
+      Header = (EFI_ACPI_DESCRIPTION_HEADER *)mTables[Index].Data;
+
+      if ((Header == NULL) || (Header->Length < sizeof (EFI_ACPI_DESCRIPTION_HEADER))) {
+        Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "%a: no data\r\n", mTables[Index].Name);
+        continue;
+      }
+
+      FixTableChecksum (Header);
+
+      Handle = 0;
+      Status = AcpiTable->InstallAcpiTable (AcpiTable, Header, Header->Length, &Handle);
+      if (EFI_ERROR (Status)) {
+        Offset += AsciiSPrint (
+                    Report + Offset,
+                    4096 - Offset,
+                    "%a len=%u install FAILED %r\r\n",
+                    mTables[Index].Name,
+                    Header->Length,
+                    Status
+                    );
+        continue;
+      }
+
+      Offset += AsciiSPrint (
+                  Report + Offset,
+                  4096 - Offset,
+                  "%a len=%u installed handle=%u\r\n",
+                  mTables[Index].Name,
+                  Header->Length,
+                  Handle
+                  );
+      Installed++;
+    }
   }
 
-  Installed = 0;
+  Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "installed=%u\r\n", Installed);
 
-  for (Index = 0; Index < ARRAY_SIZE (mTables); Index++) {
-    Header = (EFI_ACPI_DESCRIPTION_HEADER *)mTables[Index].Data;
+  WriteDiagFile (Report, Offset);
 
-    if ((Header == NULL) || (Header->Length < sizeof (EFI_ACPI_DESCRIPTION_HEADER))) {
-      DEBUG ((DEBUG_WARN, "AcpiTablesDxe: %a not linked, skipped\n", mTables[Index].Name));
-      continue;
-    }
+  DEBUG ((DEBUG_INFO, "AcpiTablesDxe: %a", Report));
 
-    FixTableChecksum (Header);
-
-    Handle = 0;
-    Status = AcpiTable->InstallAcpiTable (AcpiTable, Header, Header->Length, &Handle);
-    if (EFI_ERROR (Status)) {
-      DEBUG ((DEBUG_ERROR, "AcpiTablesDxe: %a install failed (%r)\n", mTables[Index].Name, Status));
-      continue;
-    }
-
-    DEBUG ((DEBUG_INFO, "AcpiTablesDxe: %a installed, %d bytes\n", mTables[Index].Name, Header->Length));
-    Installed++;
-  }
-
-  DEBUG ((DEBUG_INFO, "AcpiTablesDxe: %d table(s) installed\n", Installed));
-
+  FreePool (Report);
   return EFI_SUCCESS;
 }
