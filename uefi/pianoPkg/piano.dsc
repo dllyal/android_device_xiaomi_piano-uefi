@@ -136,6 +136,11 @@
   MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
   pianoPkg/Drivers/AcpiTablesDxe/AcpiTablesDxe.inf
 
+  #
+  # Diagnostics: UEFI service call trace to the ESP (debug builds only)
+  #
+  pianoPkg/Drivers/BootTraceDxe/BootTraceDxe.inf
+
 [Components]
   #
   # UniXNU: boot menu, boot option, XNU loader and the RAM payload
