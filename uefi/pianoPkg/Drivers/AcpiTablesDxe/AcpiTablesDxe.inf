@@ -38,5 +38,10 @@
   gEfiAcpiTableProtocolGuid                     ## CONSUMES
   gEfiSimpleFileSystemProtocolGuid              ## CONSUMES
 
+[Guids]
+  gEfiEventReadyToBootGuid
+  gEfiAcpiTableGuid
+  gEfiAcpi10TableGuid
+
 [Depex]
   gEfiAcpiTableProtocolGuid
