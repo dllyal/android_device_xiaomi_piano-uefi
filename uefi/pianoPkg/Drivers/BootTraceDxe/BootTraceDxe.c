@@ -34,7 +34,6 @@ STATIC EFI_OPEN_PROTOCOL      mOpenProtocol;
 STATIC EFI_IMAGE_LOAD         mLoadImage;
 STATIC EFI_IMAGE_START        mStartImage;
 STATIC EFI_SET_TIMER          mSetTimer;
-STATIC EFI_STALL              mStall;
 STATIC EFI_EXIT_BOOT_SERVICES mExitBootServices;
 STATIC EFI_GET_TIME           mGetTime;
 STATIC EFI_GET_VARIABLE       mGetVariable;
@@ -73,6 +72,7 @@ TraceFmt (
 
     W = Len;
     mFile->Write (mFile, &W, mBuf);
+    mFile->Flush (mFile);
   }
 
   mBusy = FALSE;
@@ -248,17 +248,6 @@ HookSetTimer (
 STATIC
 EFI_STATUS
 EFIAPI
-HookStall (
-  IN UINTN  Microseconds
-  )
-{
-  TraceFmt ("stall us=%u\n", Microseconds);
-  return mStall (Microseconds);
-}
-
-STATIC
-EFI_STATUS
-EFIAPI
 HookExitBootServices (
   IN EFI_HANDLE  ImageHandle,
   IN UINTN       MapKey
@@ -351,8 +340,6 @@ InstallHooks (
   gBS->StartImage       = HookStartImage;
   mSetTimer             = gBS->SetTimer;
   gBS->SetTimer         = HookSetTimer;
-  mStall                = gBS->Stall;
-  gBS->Stall            = HookStall;
   mExitBootServices     = gBS->ExitBootServices;
   gBS->ExitBootServices = HookExitBootServices;
 
