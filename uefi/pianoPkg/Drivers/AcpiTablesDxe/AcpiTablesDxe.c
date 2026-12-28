@@ -6,8 +6,8 @@
   driver and handed straight to the ACPI table protocol, so no ACPI table
   storage volume or AcpiPlatformDxe is needed.
 
-  A short report is left on the ESP (\acpi_diag.txt) so the install can be
-  checked without a debug build.
+  A short report is left on the ESP (\acpi_diag.txt) at ReadyToBoot, once the
+  ESP filesystem exists, so the install can be checked without a debug build.
 
   Based on the AcpiTablesDxe driver from Stvev25/giulia-uefi-acpi.
 
@@ -18,6 +18,8 @@
 
 #include <Uefi.h>
 
+#include <Guid/Acpi.h>
+#include <Guid/EventGroup.h>
 #include <IndustryStandard/Acpi.h>
 
 #include <Library/BaseLib.h>
@@ -63,6 +65,9 @@ STATIC ACPI_TABLE_ENTRY  mTables[] = {
   { "CSRT", gAcpiCsrt },
 };
 
+STATIC CHAR8  mInstallReport[2048];
+STATIC UINTN  mInstallReportLen;
+
 /**
   Recompute the ACPI table checksum in place.
 **/
@@ -93,8 +98,8 @@ FixTableChecksum (
 STATIC
 VOID
 WriteDiagFile (
-  IN CHAR8   *Text,
-  IN UINTN   TextLen
+  IN CHAR8  *Text,
+  IN UINTN  TextLen
   )
 {
   EFI_STATUS                       Status;
@@ -105,6 +110,7 @@ WriteDiagFile (
   EFI_FILE_PROTOCOL                *Root;
   EFI_FILE_PROTOCOL                *Probe;
   EFI_FILE_PROTOCOL                *File;
+  UINTN                            Len;
 
   Status = gBS->LocateHandleBuffer (
                   ByProtocol,
@@ -143,7 +149,8 @@ WriteDiagFile (
                      0
                      );
     if (!EFI_ERROR (Status)) {
-      File->Write (File, &TextLen, Text);
+      Len = TextLen;
+      File->Write (File, &Len, Text);
       File->Close (File);
     }
 
@@ -152,6 +159,116 @@ WriteDiagFile (
   }
 
   FreePool (Handles);
+}
+
+/**
+  Append the ACPI tables the firmware advertises (RSDP / XSDT) to the report.
+**/
+STATIC
+VOID
+AppendConfigTableDump (
+  IN OUT CHAR8  *Buf,
+  IN UINTN      Max,
+  IN OUT UINTN  *Off
+  )
+{
+  EFI_CONFIGURATION_TABLE  *Ct;
+  UINTN                    Index;
+  UINT8                    *Rsdp;
+  UINT8                    *Xsdt;
+  UINTN                    Entries;
+  UINTN                    Entry;
+  UINT32                   Len32;
+  UINT64                   Addr;
+  UINT8                    *Sig;
+
+  Rsdp = NULL;
+
+  for (Index = 0; Index < gST->NumberOfTableEntries; Index++) {
+    Ct = &gST->ConfigurationTable[Index];
+    if (CompareGuid (&Ct->VendorGuid, &gEfiAcpiTableGuid)) {
+      Rsdp = (UINT8 *)Ct->VendorTable;
+      *Off += AsciiSPrint (Buf + *Off, Max - *Off, "config ACPI2 -> 0x%lx\r\n", (UINT64)(UINTN)Rsdp);
+    } else if (CompareGuid (&Ct->VendorGuid, &gEfiAcpi10TableGuid)) {
+      *Off += AsciiSPrint (Buf + *Off, Max - *Off, "config ACPI1 -> 0x%lx\r\n", (UINT64)(UINTN)Ct->VendorTable);
+    }
+  }
+
+  if (Rsdp == NULL) {
+    *Off += AsciiSPrint (Buf + *Off, Max - *Off, "no ACPI config table (entries=%u)\r\n", gST->NumberOfTableEntries);
+    return;
+  }
+
+  if (CompareMem (Rsdp, "RSD PTR ", 8) != 0) {
+    *Off += AsciiSPrint (Buf + *Off, Max - *Off, "RSDP signature bad\r\n");
+    return;
+  }
+
+  *Off += AsciiSPrint (Buf + *Off, Max - *Off, "RSDP rev=%u\r\n", (UINT32)Rsdp[15]);
+
+  if (Rsdp[15] < 2) {
+    *Off += AsciiSPrint (Buf + *Off, Max - *Off, "RSDP 1.0 only; no XSDT dump\r\n");
+    return;
+  }
+
+  CopyMem (&Addr, Rsdp + 24, sizeof (Addr));
+  Xsdt = (UINT8 *)(UINTN)Addr;
+  if ((Xsdt == NULL) || (CompareMem (Xsdt, "XSDT", 4) != 0)) {
+    *Off += AsciiSPrint (Buf + *Off, Max - *Off, "XSDT bad at 0x%lx\r\n", Addr);
+    return;
+  }
+
+  CopyMem (&Len32, Xsdt + 4, sizeof (Len32));
+  Entries = (Len32 - 36) / 8;
+  *Off += AsciiSPrint (Buf + *Off, Max - *Off, "XSDT 0x%lx len=%u entries=%u\r\n", Addr, Len32, Entries);
+
+  for (Entry = 0; Entry < Entries; Entry++) {
+    CopyMem (&Addr, Xsdt + 36 + Entry * 8, sizeof (Addr));
+    Sig = (UINT8 *)(UINTN)Addr;
+    if (Addr == 0) {
+      continue;
+    }
+
+    CopyMem (&Len32, Sig + 4, sizeof (Len32));
+    *Off += AsciiSPrint (
+              Buf + *Off,
+              Max - *Off,
+              "  %a len=%u @0x%lx\r\n",
+              Sig,
+              Len32,
+              Addr
+              );
+  }
+}
+
+STATIC
+VOID
+EFIAPI
+OnReadyToBoot (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  CHAR8  *Report;
+  UINTN  Offset;
+
+  Report = AllocateZeroPool (4096);
+  if (Report == NULL) {
+    return;
+  }
+
+  Offset = AsciiSPrint (Report, 4096, "AcpiTablesDxe piano report (ReadyToBoot)\r\n");
+  if (mInstallReportLen > 0) {
+    Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "%a", mInstallReport);
+  } else {
+    Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "no install report\r\n");
+  }
+
+  AppendConfigTableDump (Report, 4096, &Offset);
+
+  WriteDiagFile (Report, Offset);
+  DEBUG ((DEBUG_INFO, "AcpiTablesDxe: ReadyToBoot diag written (%u bytes)\n", Offset));
+  FreePool (Report);
 }
 
 EFI_STATUS
@@ -164,29 +281,34 @@ AcpiTablesDxeEntryPoint (
   EFI_STATUS                   Status;
   EFI_ACPI_TABLE_PROTOCOL      *AcpiTable;
   EFI_ACPI_DESCRIPTION_HEADER  *Header;
+  EFI_EVENT                    ReadyEvent;
   UINTN                        Handle;
   UINTN                        Index;
   UINTN                        Installed;
-  CHAR8                        *Report;
-  UINTN                        Offset;
 
-  Report = AllocateZeroPool (4096);
-  if (Report == NULL) {
-    return EFI_OUT_OF_RESOURCES;
-  }
-
-  Offset = AsciiSPrint (Report, 4096, "AcpiTablesDxe piano report\r\n");
-  Installed = 0;
+  Installed             = 0;
+  mInstallReportLen     = 0;
+  mInstallReport[0]     = '\0';
 
   Status = gBS->LocateProtocol (&gEfiAcpiTableProtocolGuid, NULL, (VOID **)&AcpiTable);
   if (EFI_ERROR (Status)) {
-    Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "no ACPI table protocol: %r\r\n", Status);
+    mInstallReportLen += AsciiSPrint (
+                           mInstallReport + mInstallReportLen,
+                           sizeof (mInstallReport) - mInstallReportLen,
+                           "no ACPI table protocol: %r\r\n",
+                           Status
+                           );
   } else {
     for (Index = 0; Index < ARRAY_SIZE (mTables); Index++) {
       Header = (EFI_ACPI_DESCRIPTION_HEADER *)mTables[Index].Data;
 
       if ((Header == NULL) || (Header->Length < sizeof (EFI_ACPI_DESCRIPTION_HEADER))) {
-        Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "%a: no data\r\n", mTables[Index].Name);
+        mInstallReportLen += AsciiSPrint (
+                               mInstallReport + mInstallReportLen,
+                               sizeof (mInstallReport) - mInstallReportLen,
+                               "%a: no data\r\n",
+                               mTables[Index].Name
+                               );
         continue;
       }
 
@@ -195,35 +317,54 @@ AcpiTablesDxeEntryPoint (
       Handle = 0;
       Status = AcpiTable->InstallAcpiTable (AcpiTable, Header, Header->Length, &Handle);
       if (EFI_ERROR (Status)) {
-        Offset += AsciiSPrint (
-                    Report + Offset,
-                    4096 - Offset,
-                    "%a len=%u install FAILED %r\r\n",
-                    mTables[Index].Name,
-                    Header->Length,
-                    Status
-                    );
+        mInstallReportLen += AsciiSPrint (
+                               mInstallReport + mInstallReportLen,
+                               sizeof (mInstallReport) - mInstallReportLen,
+                               "%a len=%u install FAILED %r\r\n",
+                               mTables[Index].Name,
+                               Header->Length,
+                               Status
+                               );
         continue;
       }
 
-      Offset += AsciiSPrint (
-                  Report + Offset,
-                  4096 - Offset,
-                  "%a len=%u installed handle=%u\r\n",
-                  mTables[Index].Name,
-                  Header->Length,
-                  Handle
-                  );
+      mInstallReportLen += AsciiSPrint (
+                             mInstallReport + mInstallReportLen,
+                             sizeof (mInstallReport) - mInstallReportLen,
+                             "%a len=%u installed handle=%u\r\n",
+                             mTables[Index].Name,
+                             Header->Length,
+                             Handle
+                             );
       Installed++;
     }
   }
 
-  Offset += AsciiSPrint (Report + Offset, 4096 - Offset, "installed=%u\r\n", Installed);
+  mInstallReportLen += AsciiSPrint (
+                         mInstallReport + mInstallReportLen,
+                         sizeof (mInstallReport) - mInstallReportLen,
+                         "installed=%u\r\n",
+                         Installed
+                         );
 
-  WriteDiagFile (Report, Offset);
+  DEBUG ((DEBUG_INFO, "AcpiTablesDxe: %a", mInstallReport));
 
-  DEBUG ((DEBUG_INFO, "AcpiTablesDxe: %a", Report));
+  //
+  // Early in DXE the ESP filesystem does not exist yet; leave the report
+  // when the boot manager is about to start anything.
+  //
+  ReadyEvent = NULL;
+  Status     = gBS->CreateEventEx (
+                      EVT_NOTIFY_SIGNAL,
+                      TPL_CALLBACK,
+                      OnReadyToBoot,
+                      NULL,
+                      &gEfiEventReadyToBootGuid,
+                      &ReadyEvent
+                      );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "AcpiTablesDxe: ReadyToBoot event failed (%r)\n", Status));
+  }
 
-  FreePool (Report);
   return EFI_SUCCESS;
 }
